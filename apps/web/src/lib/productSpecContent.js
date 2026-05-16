@@ -99,7 +99,7 @@ export const ROADMAP = [
 export const RISKS = [
   ["Runner security", "Arbitrary code on host — isolate runner machine"],
   ["LLM cost", "Cache intel; heuristic fallback"],
-  ["STT variance", "Browser Web Speech; typed fallback"],
+  ["STT variance", "Whisper (OpenAI or local faster-whisper); browser fallback; typed fallback"],
   ["Data privacy", "GDPR-ready posture; PII in SQLite"],
 ];
 

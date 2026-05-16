@@ -3,16 +3,9 @@ import { Link, useParams, useNavigate, useSearchParams } from "react-router-dom"
 import { api, apiUpload, getToken, wsUrl } from "../../api.js";
 import { LANGUAGE_OPTIONS, getStarter } from "../../lib/codeStarters.js";
 import { useWebSpeech } from "../../hooks/useWebSpeech.js";
+import { useWhisperSTT } from "../../hooks/useWhisperSTT.js";
+import { SPEECH_LANGUAGES, toBrowserTtsLang } from "../../lib/speechLanguages.js";
 import { LP_PRINCIPLES, SD_CHECKLIST_ITEMS } from "../../lib/productSpecContent.js";
-
-const STT_LANGS = [
-  { id: "en-US", label: "English (US)" },
-  { id: "en-GB", label: "English (UK)" },
-  { id: "hi-IN", label: "Hindi" },
-  { id: "es-ES", label: "Spanish" },
-  { id: "de-DE", label: "German" },
-  { id: "fr-FR", label: "French" },
-];
 
 export default function LiveSession() {
   const { id } = useParams();
@@ -32,7 +25,7 @@ export default function LiveSession() {
   const [lang, setLang] = useState("python");
   const [runOut, setRunOut] = useState(null);
   const [runnerLangs, setRunnerLangs] = useState(null);
-  const [sttLang, setSttLang] = useState("en-US");
+  const [sttLang, setSttLang] = useState("en");
   const [autoTts, setAutoTts] = useState(true);
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState("");
@@ -47,6 +40,8 @@ export default function LiveSession() {
   const chunksRef = useRef([]);
   const wsRef = useRef(null);
   const voice = useWebSpeech();
+  const whisper = useWhisperSTT();
+  const sttActive = whisper.listening || voice.listening;
 
   const allQuestions = useMemo(() => session?.question_bank || [], [session]);
 
@@ -54,7 +49,7 @@ export default function LiveSession() {
 
   const speakQuestion = useCallback(() => {
     if (!currentQuestion?.text) return;
-    voice.speak(currentQuestion.text, { lang: sttLang });
+    voice.speak(currentQuestion.text, { lang: toBrowserTtsLang(sttLang) });
   }, [currentQuestion, sttLang, voice]);
 
   useEffect(() => {
@@ -134,7 +129,7 @@ export default function LiveSession() {
 
   useEffect(() => {
     if (!autoTts || !currentQuestion?.text) return;
-    const t = setTimeout(() => voice.speak(currentQuestion.text, { lang: sttLang }), 300);
+    const t = setTimeout(() => voice.speak(currentQuestion.text, { lang: toBrowserTtsLang(sttLang) }), 300);
     return () => clearTimeout(t);
   }, [qIndex, autoTts, currentQuestion?.text, sttLang, voice]);
 
@@ -149,12 +144,21 @@ export default function LiveSession() {
   }
 
   function startMic() {
+    if (whisper.whisperAvailable) {
+      whisper.startListening({ language: sttLang, onFinal: (t) => pushTranscript(t) });
+      return;
+    }
     voice.startListening({
-      lang: sttLang,
+      lang: toBrowserTtsLang(sttLang),
       continuous: true,
       interimResults: true,
       onFinal: (t) => pushTranscript(t),
     });
+  }
+
+  function stopMic() {
+    whisper.stopListening();
+    voice.stopListening();
   }
 
   async function runCode() {
@@ -172,7 +176,7 @@ export default function LiveSession() {
   async function complete() {
     setCompleteError("");
     setCompleting(true);
-    voice.stopListening();
+    stopMic();
     voice.cancelSpeak();
     try {
       const res = await api(`/api/v1/sessions/${id}/complete`, {
@@ -257,18 +261,20 @@ export default function LiveSession() {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2 space-y-4">
           <section className="rounded-lg border border-border bg-white p-4 space-y-3">
-            <h2 className="text-sm font-bold text-ocean">Voice (STT + TTS)</h2>
+            <h2 className="text-sm font-bold text-ocean">Voice (Whisper STT + TTS)</h2>
             <p className="text-xs text-slate">
-              Uses your browser Web Speech API (free). Works best on Chrome or Edge over localhost or HTTPS. Grant microphone permission when prompted.
+              {whisper.whisperAvailable
+                ? `Speech-to-text via Whisper (${whisper.config?.stt_provider}). Answers are sent every ~${(whisper.config?.chunk_hint_ms || 4000) / 1000}s while the mic is on.`
+                : "Whisper is not configured on the server — using browser speech recognition as fallback. Set OPENAI_API_KEY or install faster-whisper locally."}
             </p>
-            {!voice.recognitionSupported && (
-              <p className="text-xs text-coral">Speech recognition is not available in this browser.</p>
+            {!whisper.whisperAvailable && !voice.recognitionSupported && (
+              <p className="text-xs text-coral">No STT available. Configure Whisper on the API or use Chrome/Edge for browser fallback.</p>
             )}
             {!voice.speechSupported && <p className="text-xs text-coral">Speech synthesis is not available in this browser.</p>}
             <div className="flex flex-wrap items-center gap-2 text-xs">
               <label className="font-bold text-ink">STT language</label>
               <select className="rounded border border-border px-2 py-1" value={sttLang} onChange={(e) => setSttLang(e.target.value)}>
-                {STT_LANGS.map((l) => (
+                {SPEECH_LANGUAGES.map((l) => (
                   <option key={l.id} value={l.id}>
                     {l.label}
                   </option>
@@ -282,11 +288,11 @@ export default function LiveSession() {
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className={`rounded px-3 py-2 text-xs font-bold text-white ${voice.listening ? "bg-coral" : "bg-emerald"}`}
-                onClick={() => (voice.listening ? voice.stopListening() : startMic())}
-                disabled={!voice.recognitionSupported}
+                className={`rounded px-3 py-2 text-xs font-bold text-white ${sttActive ? "bg-coral" : "bg-emerald"}`}
+                onClick={() => (sttActive ? stopMic() : startMic())}
+                disabled={!whisper.whisperAvailable && !voice.recognitionSupported}
               >
-                {voice.listening ? "Stop microphone" : "Start microphone"}
+                {sttActive ? "Stop microphone" : "Start microphone"}
               </button>
               <button type="button" className="rounded bg-ocean px-3 py-2 text-xs font-bold text-white" onClick={speakQuestion} disabled={!voice.speechSupported}>
                 Read question aloud
@@ -295,8 +301,13 @@ export default function LiveSession() {
                 Stop speech
               </button>
             </div>
-            {voice.sttError && <p className="text-xs text-coral">{voice.sttError}</p>}
-            {voice.partial && <p className="rounded bg-stone p-2 text-xs text-charcoal">Listening: {voice.partial}</p>}
+            {(whisper.sttError || voice.sttError) && (
+              <p className="text-xs text-coral">{whisper.sttError || voice.sttError}</p>
+            )}
+            {whisper.processing && <p className="rounded bg-stone p-2 text-xs text-charcoal">Transcribing…</p>}
+            {!whisper.processing && voice.partial && (
+              <p className="rounded bg-stone p-2 text-xs text-charcoal">Listening: {voice.partial}</p>
+            )}
           </section>
 
           <section className="rounded-lg border border-border bg-white p-4 space-y-3">

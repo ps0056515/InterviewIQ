@@ -1,5 +1,5 @@
 import "./env.js";
-import { REPO_ROOT } from "./env.js";
+import { REPO_ROOT, resolveRepoPath } from "./env.js";
 import express from "express";
 import cors from "cors";
 import fs from "fs";
@@ -32,8 +32,8 @@ import { assertProductionEnv, securityHeaders, mountWebDist } from "./production
 const PORT = Number(process.env.PORT || 8787);
 const HOST = process.env.HOST || (process.env.NODE_ENV === "production" ? "0.0.0.0" : "127.0.0.1");
 const JWT_SECRET = process.env.JWT_SECRET || "dev-secret-change-me-32chars-minimum";
-const DB_PATH = process.env.DATABASE_PATH || path.join(REPO_ROOT, "data", "interviewiq.sqlite");
-const UPLOAD_DIR = process.env.UPLOAD_DIR || path.join(REPO_ROOT, "data", "uploads");
+const DB_PATH = resolveRepoPath(process.env.DATABASE_PATH, "data/interviewiq.sqlite");
+const UPLOAD_DIR = resolveRepoPath(process.env.UPLOAD_DIR, "data/uploads");
 const CODE_RUNNER_BASE_URL = (process.env.CODE_RUNNER_BASE_URL || "http://127.0.0.1:8790").replace(/\/$/, "");
 const CODE_RUNNER_API_KEY = process.env.CODE_RUNNER_API_KEY || "";
 const CORS_ORIGIN = process.env.CORS_ORIGIN || "http://127.0.0.1:5173,http://localhost:5173";

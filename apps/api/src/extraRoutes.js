@@ -6,9 +6,34 @@ import { generateCopilotHint } from "./copilot.js";
 import { buildBehavioralCoachingPlan } from "./behavioral.js";
 import { dispatchAtsWebhook } from "./ats.js";
 import { signToken } from "./auth.js";
+import { getSpeechConfig, transcribeAudioFile } from "./speech.js";
 
 export function mountExtraRoutes(app, ctx) {
   const { db, auth, requireRole, upload, UPLOAD_DIR, JWT_SECRET } = ctx;
+
+  app.get("/api/v1/speech/config", auth, (_req, res) => {
+    res.json(getSpeechConfig());
+  });
+
+  app.post("/api/v1/speech/transcribe", auth, upload.single("audio"), async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: "audio_required" });
+    const language = typeof req.body?.language === "string" ? req.body.language.trim() : "";
+    try {
+      const result = await transcribeAudioFile(req.file.path, { language: language || undefined });
+      res.json(result);
+    } catch (e) {
+      const code = e.code || e.message;
+      if (code === "whisper_not_configured") {
+        return res.status(503).json({
+          error: "whisper_not_configured",
+          detail: getSpeechConfig().setup?.message,
+        });
+      }
+      res.status(502).json({ error: "transcribe_failed", detail: String(e.message || e) });
+    } finally {
+      fs.promises.unlink(req.file.path).catch(() => {});
+    }
+  });
 
   app.get("/api/v1/billing/plans", (_req, res) => {
     res.json({ plans: Object.values(PLANS) });
