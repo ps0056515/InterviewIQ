@@ -1,0 +1,47 @@
+@import url("https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  color-scheme: light;
+  --iq-brand: #0ea5e9;
+  --iq-ink: #0f172a;
+}
+
+@layer base {
+  html {
+    @apply antialiased;
+  }
+  body {
+    @apply font-sans text-ink bg-surface-muted;
+  }
+}
+
+@layer components {
+  .btn-primary {
+    @apply rounded-xl bg-gradient-to-r from-sky-500 to-indigo-500 px-4 py-2.5 text-sm font-semibold text-white shadow-brand transition hover:from-sky-600 hover:to-indigo-600 active:scale-[0.98];
+  }
+  .btn-secondary {
+    @apply rounded-xl border border-border bg-white px-4 py-2.5 text-sm font-semibold text-charcoal shadow-sm transition hover:border-sky-300 hover:bg-sky-50;
+  }
+  .btn-ghost {
+    @apply rounded-lg px-3 py-1.5 text-sm font-medium text-ocean transition hover:bg-ocean-light;
+  }
+  .card {
+    @apply rounded-2xl border border-border/80 bg-surface shadow-card;
+  }
+  .input-field {
+    @apply mt-1.5 w-full rounded-xl border border-border bg-white px-4 py-2.5 text-sm text-ink outline-none transition placeholder:text-mist focus:border-sky-400 focus:ring-2 focus:ring-sky-400/25;
+  }
+  .label-field {
+    @apply text-xs font-semibold uppercase tracking-wide text-slate;
+  }
+  .nav-link {
+    @apply rounded-lg px-2.5 py-1.5 text-sm font-medium text-slate transition hover:bg-sky-50 hover:text-ocean-deep;
+  }
+  .page-shell {
+    @apply min-h-screen bg-page-gradient;
+  }
+}

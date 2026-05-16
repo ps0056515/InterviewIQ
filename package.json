@@ -1,0 +1,22 @@
+{
+  "name": "interviewiq",
+  "private": true,
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "free-ports": "node scripts/free-dev-ports.mjs",
+    "predev": "node scripts/free-dev-ports.mjs",
+    "dev": "concurrently -n api,web,runner -c blue,green,magenta \"npm run dev -w @interviewiq/api\" \"npm run dev -w @interviewiq/web\" \"npm run dev -w @interviewiq/code-runner\"",
+    "dev:api": "npm run dev -w @interviewiq/api",
+    "dev:web": "npm run dev -w @interviewiq/web",
+    "dev:runner": "npm run dev -w @interviewiq/code-runner",
+    "build": "npm run build -w @interviewiq/web",
+    "start": "npm run start -w @interviewiq/api",
+    "start:prod": "npm run build && npm run start -w @interviewiq/api",
+    "preview": "npm run preview -w @interviewiq/web"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  }
+}
