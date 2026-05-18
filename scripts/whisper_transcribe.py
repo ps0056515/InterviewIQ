@@ -34,7 +34,7 @@ def main():
         language=lang,
         vad_filter=True,
     )
-    text = " ".join(s.segment.strip() for s in segments if s.segment.strip())
+    text = " ".join(s.text.strip() for s in segments if s.text.strip())
     out = {
         "text": text,
         "language": info.language if getattr(info, "language", None) else lang,

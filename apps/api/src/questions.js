@@ -1,6 +1,6 @@
-import { gapAnalysis } from "./parse.js";
 import { fetchCompanyIntel, testFetchIntel, setIntelCacheDir } from "./intel.js";
-import { generateQuestionBankWithLlm } from "./llm.js";
+import { generateQuestionBankWithLlm, generateNextInterviewQuestion } from "./llm.js";
+import { gapAnalysis } from "./parse.js";
 
 export { setIntelCacheDir, testFetchIntel, fetchCompanyIntel };
 
@@ -30,4 +30,44 @@ export async function generateQuestions({ parsed_jd, parsed_resume, client_confi
     },
     generation,
   };
+}
+
+export async function generateNextQuestionForSession({
+  config,
+  question_bank,
+  transcript,
+  phase,
+}) {
+  const parsed_jd = config?.parsed_jd || {};
+  const parsed_resume = config?.parsed_resume || {};
+  const gap_map =
+    config?.gap_map ||
+    gapAnalysis(parsed_jd?.skills || [], parsed_resume?.skills || []);
+  const client_config = {
+    company: config?.company,
+    level: config?.level,
+    rounds: config?.rounds,
+    sources: config?.sources,
+    company_expectations: config?.company_expectations,
+    difficulty: config?.difficulty,
+  };
+  const intel = config?.intel || { snippets: [] };
+  const transcriptExcerpt = (transcript || [])
+    .slice(-8)
+    .map((l) => l.text)
+    .filter(Boolean)
+    .join("\n");
+
+  const { question, generation } = await generateNextInterviewQuestion({
+    parsedJd: parsed_jd,
+    parsedResume: parsed_resume,
+    gapMap: gap_map,
+    clientConfig: client_config,
+    intel,
+    phase: phase || "behavioural",
+    askedQuestions: question_bank || [],
+    transcriptExcerpt,
+  });
+
+  return { question, generation };
 }

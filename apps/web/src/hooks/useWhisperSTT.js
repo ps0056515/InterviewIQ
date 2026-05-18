@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, apiUpload } from "../api.js";
 
+const MIN_SEGMENT_BYTES = 1200;
+
 function pickMimeType() {
   if (typeof MediaRecorder === "undefined") return "";
   for (const t of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]) {
@@ -16,8 +18,11 @@ export function useWhisperSTT() {
   const [sttError, setSttError] = useState("");
   const recRef = useRef(null);
   const streamRef = useRef(null);
+  const segmentTimerRef = useRef(null);
+  const activeRef = useRef(false);
   const onFinalRef = useRef(null);
   const langRef = useRef("en");
+  const mimeRef = useRef("audio/webm");
   const busyRef = useRef(false);
 
   useEffect(() => {
@@ -29,12 +34,13 @@ export function useWhisperSTT() {
   const whisperAvailable = config?.stt_provider && config.stt_provider !== "none";
 
   const uploadChunk = useCallback(async (blob) => {
-    if (!blob?.size || busyRef.current) return;
+    if (!blob?.size || blob.size < MIN_SEGMENT_BYTES || busyRef.current) return;
     busyRef.current = true;
     setProcessing(true);
     try {
       const fd = new FormData();
-      fd.append("audio", blob, "chunk.webm");
+      const ext = mimeRef.current.includes("ogg") ? "ogg" : mimeRef.current.includes("mp4") ? "m4a" : "webm";
+      fd.append("audio", blob, `segment.${ext}`);
       fd.append("language", langRef.current);
       const res = await apiUpload("/api/v1/speech/transcribe", fd);
       if (res.text?.trim()) onFinalRef.current?.(res.text.trim());
@@ -51,16 +57,65 @@ export function useWhisperSTT() {
     }
   }, []);
 
-  const stopListening = useCallback(() => {
+  const flushSegment = useCallback((rec) => {
+    if (!rec || rec.state !== "recording") return;
     try {
-      recRef.current?.stop?.();
+      rec.requestData();
+      rec.stop();
     } catch (_) {}
+  }, []);
+
+  const beginSegment = useCallback(
+    (stream) => {
+      if (!activeRef.current || !stream?.active) return;
+
+      const mime = mimeRef.current;
+      const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+      const chunks = [];
+
+      rec.ondataavailable = (e) => {
+        if (e.data?.size > 0) chunks.push(e.data);
+      };
+
+      rec.onstop = () => {
+        if (chunks.length) {
+          const blob = new Blob(chunks, { type: mime || "audio/webm" });
+          uploadChunk(blob);
+        }
+        if (activeRef.current && streamRef.current?.active) {
+          beginSegment(streamRef.current);
+        }
+      };
+
+      rec.onerror = () => {
+        setSttError("Microphone recording error.");
+        activeRef.current = false;
+        setListening(false);
+      };
+
+      recRef.current = rec;
+      try {
+        rec.start();
+      } catch (err) {
+        setSttError(String(err?.message || "Could not start microphone segment."));
+      }
+    },
+    [uploadChunk]
+  );
+
+  const stopListening = useCallback(() => {
+    activeRef.current = false;
+    if (segmentTimerRef.current) {
+      clearInterval(segmentTimerRef.current);
+      segmentTimerRef.current = null;
+    }
+    flushSegment(recRef.current);
     recRef.current = null;
     streamRef.current?.getTracks?.().forEach((t) => t.stop());
     streamRef.current = null;
     setListening(false);
     setProcessing(false);
-  }, []);
+  }, [flushSegment]);
 
   const startListening = useCallback(
     ({ language = "en", onFinal, onError } = {}) => {
@@ -81,33 +136,29 @@ export function useWhisperSTT() {
       langRef.current = language;
 
       stopListening();
+      activeRef.current = true;
 
       navigator.mediaDevices
         .getUserMedia({ audio: true })
         .then((stream) => {
           streamRef.current = stream;
-          const mime = pickMimeType();
-          const rec = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream);
+          mimeRef.current = pickMimeType() || "audio/webm";
           const chunkMs = config?.chunk_hint_ms || 4000;
 
-          rec.ondataavailable = (e) => {
-            if (e.data?.size > 0) uploadChunk(e.data);
-          };
-          rec.onerror = () => {
-            setSttError("Microphone recording error.");
-            stopListening();
-          };
-
-          recRef.current = rec;
-          rec.start(chunkMs);
+          beginSegment(stream);
           setListening(true);
+
+          segmentTimerRef.current = setInterval(() => {
+            flushSegment(recRef.current);
+          }, chunkMs);
         })
         .catch((err) => {
+          activeRef.current = false;
           setSttError("Allow microphone access to use Whisper STT.");
           onError?.(err);
         });
     },
-    [whisperAvailable, config?.chunk_hint_ms, stopListening, uploadChunk]
+    [whisperAvailable, config?.chunk_hint_ms, stopListening, beginSegment, flushSegment]
   );
 
   useEffect(() => () => stopListening(), [stopListening]);

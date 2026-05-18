@@ -2,9 +2,8 @@ import { useEffect, useMemo, useRef, useState, useCallback } from "react";
 import { Link, useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { api, apiUpload, getToken, wsUrl } from "../../api.js";
 import { LANGUAGE_OPTIONS, getStarter } from "../../lib/codeStarters.js";
-import { useWebSpeech } from "../../hooks/useWebSpeech.js";
-import { useWhisperSTT } from "../../hooks/useWhisperSTT.js";
-import { SPEECH_LANGUAGES, toBrowserTtsLang } from "../../lib/speechLanguages.js";
+import { useInterviewVoice } from "../../hooks/useInterviewVoice.js";
+import { getLanguageOption } from "../../lib/speechLanguages.js";
 import { LP_PRINCIPLES, SD_CHECKLIST_ITEMS } from "../../lib/productSpecContent.js";
 
 export default function LiveSession() {
@@ -25,8 +24,6 @@ export default function LiveSession() {
   const [lang, setLang] = useState("python");
   const [runOut, setRunOut] = useState(null);
   const [runnerLangs, setRunnerLangs] = useState(null);
-  const [sttLang, setSttLang] = useState("en");
-  const [autoTts, setAutoTts] = useState(true);
   const [completing, setCompleting] = useState(false);
   const [completeError, setCompleteError] = useState("");
   const [codeComplexity, setCodeComplexity] = useState("");
@@ -36,21 +33,63 @@ export default function LiveSession() {
   const [overlayMode, setOverlayMode] = useState(false);
   const [proctorEvents, setProctorEvents] = useState([]);
   const [recording, setRecording] = useState(false);
+  const [loadingNextQ, setLoadingNextQ] = useState(false);
+  const [qGenMeta, setQGenMeta] = useState(null);
   const mediaRef = useRef(null);
   const chunksRef = useRef([]);
   const wsRef = useRef(null);
-  const voice = useWebSpeech();
-  const whisper = useWhisperSTT();
-  const sttActive = whisper.listening || voice.listening;
+  const bootstrappedRef = useRef(false);
+  const iv = useInterviewVoice();
+
+  const dynamicMode = useMemo(
+    () =>
+      session?.config?.dynamic_questions !== false &&
+      !!(session?.config?.parsed_jd || session?.config?.parsed_resume),
+    [session]
+  );
 
   const allQuestions = useMemo(() => session?.question_bank || [], [session]);
 
   const currentQuestion = allQuestions[qIndex] || null;
 
+  const speakText = useCallback(
+    (text) => {
+      if (!text?.trim()) return;
+      iv.speak(text);
+    },
+    [iv]
+  );
+
   const speakQuestion = useCallback(() => {
-    if (!currentQuestion?.text) return;
-    voice.speak(currentQuestion.text, { lang: toBrowserTtsLang(sttLang) });
-  }, [currentQuestion, sttLang, voice]);
+    speakText(currentQuestion?.text);
+  }, [currentQuestion, speakText]);
+
+  const fetchNextQuestion = useCallback(
+    async (phaseOverride) => {
+      setLoadingNextQ(true);
+      try {
+        const res = await api(`/api/v1/sessions/${id}/questions/next`, {
+          method: "POST",
+          body: { phase: phaseOverride || phase },
+        });
+        setSession((s) => ({
+          ...s,
+          question_bank: [...(s?.question_bank || []), res.question],
+        }));
+        setQIndex(res.question_index);
+        setQGenMeta(res.generation);
+        setHint("");
+        if (iv.autoRead && res.question?.text) {
+          setTimeout(() => speakText(res.question.text), 500);
+        }
+      } catch (ex) {
+        setHint(ex.data?.detail || ex.message || "Could not generate next question");
+      } finally {
+        setLoadingNextQ(false);
+      }
+    },
+    [id, phase, iv.autoRead, speakText]
+  );
 
   useEffect(() => {
     api(`/api/v1/sessions/${id}`).then((d) => {
@@ -58,8 +97,22 @@ export default function LiveSession() {
       setPhase(d.session.phase || "intro");
       setTranscript(d.session.transcript || []);
       setScores(d.session.scores || {});
+      const bank = d.session.question_bank || [];
+      if (bank.length) setQIndex(bank.length - 1);
     });
   }, [id]);
+
+  useEffect(() => {
+    if (!session || bootstrappedRef.current) return;
+    const dynamic =
+      session.config?.dynamic_questions !== false &&
+      (session.config?.parsed_jd || session.config?.parsed_resume);
+    if (!dynamic) return;
+    bootstrappedRef.current = true;
+    if ((session.question_bank || []).length === 0) {
+      fetchNextQuestion(session.phase || "intro");
+    }
+  }, [session, fetchNextQuestion]);
 
   useEffect(() => {
     api("/api/v1/code/languages")
@@ -127,11 +180,14 @@ export default function LiveSession() {
     return () => ws.close();
   }, [id]);
 
+  const lastSpokenQRef = useRef(null);
   useEffect(() => {
-    if (!autoTts || !currentQuestion?.text) return;
-    const t = setTimeout(() => voice.speak(currentQuestion.text, { lang: toBrowserTtsLang(sttLang) }), 300);
+    if (!iv.autoRead || !currentQuestion?.text) return;
+    if (lastSpokenQRef.current === currentQuestion.id + currentQuestion.text) return;
+    lastSpokenQRef.current = currentQuestion.id + currentQuestion.text;
+    const t = setTimeout(() => speakText(currentQuestion.text), 400);
     return () => clearTimeout(t);
-  }, [qIndex, autoTts, currentQuestion?.text, sttLang, voice]);
+  }, [qIndex, iv.autoRead, currentQuestion?.id, currentQuestion?.text, speakText]);
 
   function send(msg) {
     if (wsRef.current?.readyState === 1) wsRef.current.send(JSON.stringify(msg));
@@ -144,21 +200,11 @@ export default function LiveSession() {
   }
 
   function startMic() {
-    if (whisper.whisperAvailable) {
-      whisper.startListening({ language: sttLang, onFinal: (t) => pushTranscript(t) });
-      return;
-    }
-    voice.startListening({
-      lang: toBrowserTtsLang(sttLang),
-      continuous: true,
-      interimResults: true,
-      onFinal: (t) => pushTranscript(t),
-    });
+    iv.startMic((t) => pushTranscript(t));
   }
 
   function stopMic() {
-    whisper.stopListening();
-    voice.stopListening();
+    iv.stopMic();
   }
 
   async function runCode() {
@@ -177,7 +223,7 @@ export default function LiveSession() {
     setCompleteError("");
     setCompleting(true);
     stopMic();
-    voice.cancelSpeak();
+    iv.cancelSpeak();
     try {
       const res = await api(`/api/v1/sessions/${id}/complete`, {
         method: "POST",
@@ -218,7 +264,12 @@ export default function LiveSession() {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h1 className="text-xl font-bold text-ink">{assessmentMode ? "Proctored assessment" : overlayMode ? "Live overlay" : "Live interview"}</h1>
-          <p className="text-xs text-mist">Phase: {phase} · Q {allQuestions.length ? qIndex + 1 : 0}/{allQuestions.length}{assessmentMode && proctorEvents.length ? " · flags: " + proctorEvents.length : ""}</p>
+          <p className="text-xs text-mist">
+            Phase: {phase} · Q {allQuestions.length ? qIndex + 1 : 0}/{allQuestions.length}
+            {dynamicMode ? " · AI questions" : ""}
+            {qGenMeta?.mode ? ` · gen: ${qGenMeta.mode}` : ""}
+            {assessmentMode && proctorEvents.length ? " · flags: " + proctorEvents.length : ""}
+          </p>
         </div>
         <div className="flex flex-wrap gap-2">
           <Link className="rounded border border-border bg-white px-3 py-1 text-sm" to={"/app/ide?session=" + id}>IDE</Link>
@@ -261,53 +312,58 @@ export default function LiveSession() {
       <div className="grid gap-4 lg:grid-cols-3">
         <div className="lg:col-span-2 space-y-4">
           <section className="rounded-lg border border-border bg-white p-4 space-y-3">
-            <h2 className="text-sm font-bold text-ocean">Voice (Whisper STT + TTS)</h2>
+            <h2 className="text-sm font-bold text-ocean">Voice interview</h2>
             <p className="text-xs text-slate">
-              {whisper.whisperAvailable
-                ? `Speech-to-text via Whisper (${whisper.config?.stt_provider}). Answers are sent every ~${(whisper.config?.chunk_hint_ms || 4000) / 1000}s while the mic is on.`
-                : "Whisper is not configured on the server — using browser speech recognition as fallback. Set OPENAI_API_KEY or install faster-whisper locally."}
+              One language for STT and TTS. Whisper ({iv.speechConfig?.stt_provider || "off"}) transcribes every ~6s while recording.
+              TTS uses browser voice ({getLanguageOption(iv.langId).tts}). Chrome/Edge recommended.
             </p>
-            {!whisper.whisperAvailable && !voice.recognitionSupported && (
-              <p className="text-xs text-coral">No STT available. Configure Whisper on the API or use Chrome/Edge for browser fallback.</p>
+            {!iv.whisperOk && (
+              <p className="text-xs text-coral">Whisper STT is off — pip install -r scripts/requirements-whisper.txt, then restart npm run dev.</p>
             )}
-            {!voice.speechSupported && <p className="text-xs text-coral">Speech synthesis is not available in this browser.</p>}
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <label className="font-bold text-ink">STT language</label>
-              <select className="rounded border border-border px-2 py-1" value={sttLang} onChange={(e) => setSttLang(e.target.value)}>
-                {SPEECH_LANGUAGES.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.label}
-                  </option>
+            <div className="flex flex-wrap items-center gap-3 text-xs">
+              <label className="font-bold text-ink">Interview language</label>
+              <select
+                className="rounded border border-border px-2 py-1 min-w-[12rem]"
+                value={iv.langId}
+                onChange={(e) => iv.setLangId(e.target.value)}
+                disabled={iv.listening}
+              >
+                {iv.languages.map((l) => (
+                  <option key={l.id} value={l.id}>{l.label}</option>
                 ))}
               </select>
-              <label className="ml-2 flex items-center gap-1">
-                <input type="checkbox" checked={autoTts} onChange={(e) => setAutoTts(e.target.checked)} />
-                Auto-read questions (TTS)
+              <label className="flex items-center gap-1">
+                <input type="checkbox" checked={iv.autoRead} onChange={(e) => iv.setAutoRead(e.target.checked)} />
+                Auto-read questions
               </label>
             </div>
             <div className="flex flex-wrap gap-2">
               <button
                 type="button"
-                className={`rounded px-3 py-2 text-xs font-bold text-white ${sttActive ? "bg-coral" : "bg-emerald"}`}
-                onClick={() => (sttActive ? stopMic() : startMic())}
-                disabled={!whisper.whisperAvailable && !voice.recognitionSupported}
+                className={`rounded px-3 py-2 text-xs font-bold text-white ${iv.listening ? "bg-coral" : "bg-emerald"}`}
+                onClick={() => (iv.listening ? stopMic() : startMic())}
+                disabled={!iv.whisperOk || iv.speaking}
               >
-                {sttActive ? "Stop microphone" : "Start microphone"}
+                {iv.listening ? "Stop and transcribe" : "Record answer"}
               </button>
-              <button type="button" className="rounded bg-ocean px-3 py-2 text-xs font-bold text-white" onClick={speakQuestion} disabled={!voice.speechSupported}>
-                Read question aloud
+              <button
+                type="button"
+                className="rounded bg-ocean px-3 py-2 text-xs font-bold text-white"
+                onClick={speakQuestion}
+                disabled={!iv.ttsOk || !currentQuestion?.text || iv.listening}
+              >
+                {iv.speaking ? "Speaking…" : "Read question"}
               </button>
-              <button type="button" className="rounded border border-border px-3 py-2 text-xs" onClick={() => voice.cancelSpeak()}>
+              <button type="button" className="rounded border border-border px-3 py-2 text-xs" onClick={() => iv.cancelSpeak()}>
                 Stop speech
               </button>
             </div>
-            {(whisper.sttError || voice.sttError) && (
-              <p className="text-xs text-coral">{whisper.sttError || voice.sttError}</p>
+            {iv.error && <p className="text-xs text-coral">{iv.error}</p>}
+            {iv.processing && <p className="rounded bg-stone p-2 text-xs text-charcoal">Transcribing your answer…</p>}
+            {iv.listening && !iv.processing && (
+              <p className="rounded bg-stone p-2 text-xs text-charcoal">Recording… speak clearly, then stop or wait ~6s.</p>
             )}
-            {whisper.processing && <p className="rounded bg-stone p-2 text-xs text-charcoal">Transcribing…</p>}
-            {!whisper.processing && voice.partial && (
-              <p className="rounded bg-stone p-2 text-xs text-charcoal">Listening: {voice.partial}</p>
-            )}
+            {iv.speaking && <p className="text-xs text-emerald">Reading question aloud…</p>}
           </section>
 
           <section className="rounded-lg border border-border bg-white p-4 space-y-3">
@@ -323,17 +379,41 @@ export default function LiveSession() {
                   disabled={qIndex >= allQuestions.length - 1}
                   onClick={() => setQIndex((i) => Math.min(allQuestions.length - 1, i + 1))}
                 >
-                  Next
+                  Review next
                 </button>
+                {dynamicMode && (
+                  <button
+                    type="button"
+                    className="rounded bg-emerald px-2 py-1 font-bold text-white disabled:opacity-60"
+                    disabled={loadingNextQ}
+                    onClick={() => fetchNextQuestion()}
+                  >
+                    {loadingNextQ ? "Generating…" : "Ask next (AI)"}
+                  </button>
+                )}
               </div>
             </div>
+            {dynamicMode && session?.config?.company && (
+              <p className="text-[10px] text-slate">
+                Personalized for {session.config.company} ({session.config.level}) from your JD, resume
+                {session.config.gap_map?.missing?.length ? ` · gaps: ${session.config.gap_map.missing.slice(0, 3).join(", ")}` : ""}.
+              </p>
+            )}
             {currentQuestion ? (
               <div>
-                <p className="text-[10px] font-bold uppercase text-mist">{currentQuestion.round}</p>
+                <p className="text-[10px] font-bold uppercase text-mist">
+                  {currentQuestion.round}
+                  {currentQuestion.source ? ` · ${currentQuestion.source}` : ""}
+                  {currentQuestion.dynamic ? " · live" : ""}
+                </p>
                 <p className="text-sm text-charcoal">{currentQuestion.text}</p>
               </div>
+            ) : loadingNextQ ? (
+              <p className="text-sm text-mist">Generating your first interview question…</p>
             ) : (
-              <p className="text-sm text-mist">No questions in this session bank.</p>
+              <p className="text-sm text-mist">
+                {dynamicMode ? "Click “Ask next (AI)” to generate a voice question from your JD and resume." : "No questions in this session bank."}
+              </p>
             )}
             <textarea
               className="w-full rounded border border-border p-2 text-sm"

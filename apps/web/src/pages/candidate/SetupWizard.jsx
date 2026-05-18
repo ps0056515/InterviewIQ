@@ -128,6 +128,14 @@ export default function SetupWizard() {
       difficulty,
       answer_limit_min: answerLimit,
       plan,
+      dynamic_questions: true,
+      parsed_jd: parsedJd,
+      parsed_resume: parsedResume,
+      gap_map: gapMap,
+      intel: genMeta?.intel || null,
+      company_expectations: `${company} ${level} interview: role-aligned depth, ownership, communication, and culture fit typical of ${company}.`,
+      jd_preview: jdText.slice(0, 4000),
+      resume_preview: resumeText.slice(0, 4000),
     };
     const session = await api("/api/v1/sessions", {
       method: "POST",
@@ -144,7 +152,7 @@ export default function SetupWizard() {
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold text-ink">Interview setup</h1>
-        <p className="text-sm text-slate">JD + resume + client context, then session.</p>
+        <p className="text-sm text-slate">JD + resume + company context. Live interview questions are generated dynamically by AI and read aloud.</p>
       </div>
       <div className="flex gap-2 text-sm">
         {[1, 2, 3, 4].map((s) => (

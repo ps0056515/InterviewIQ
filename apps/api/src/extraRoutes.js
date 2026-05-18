@@ -7,6 +7,7 @@ import { buildBehavioralCoachingPlan } from "./behavioral.js";
 import { dispatchAtsWebhook } from "./ats.js";
 import { signToken } from "./auth.js";
 import { getSpeechConfig, transcribeAudioFile } from "./speech.js";
+import { generateNextQuestionForSession } from "./questions.js";
 
 export function mountExtraRoutes(app, ctx) {
   const { db, auth, requireRole, upload, UPLOAD_DIR, JWT_SECRET } = ctx;
@@ -17,9 +18,21 @@ export function mountExtraRoutes(app, ctx) {
 
   app.post("/api/v1/speech/transcribe", auth, upload.single("audio"), async (req, res) => {
     if (!req.file) return res.status(400).json({ error: "audio_required" });
+    if (req.file.size < 800) {
+      fs.promises.unlink(req.file.path).catch(() => {});
+      return res.status(400).json({ error: "audio_too_short", detail: "Recording segment was empty or too short." });
+    }
     const language = typeof req.body?.language === "string" ? req.body.language.trim() : "";
+    let audioPath = req.file.path;
+    if (!path.extname(audioPath)) {
+      const ext = path.extname(req.file.originalname || "") || ".webm";
+      const renamed = audioPath + ext;
+      await fs.promises.rename(audioPath, renamed);
+      audioPath = renamed;
+      req.file.path = renamed;
+    }
     try {
-      const result = await transcribeAudioFile(req.file.path, { language: language || undefined });
+      const result = await transcribeAudioFile(audioPath, { language: language || undefined });
       res.json(result);
     } catch (e) {
       const code = e.code || e.message;
@@ -32,6 +45,53 @@ export function mountExtraRoutes(app, ctx) {
       res.status(502).json({ error: "transcribe_failed", detail: String(e.message || e) });
     } finally {
       fs.promises.unlink(req.file.path).catch(() => {});
+    }
+  });
+
+  app.post("/api/v1/sessions/:id/questions/next", auth, async (req, res) => {
+    const row = db.prepare("SELECT * FROM interview_sessions WHERE id = ? AND user_id = ?").get(
+      req.params.id,
+      req.user.sub
+    );
+    if (!row) return res.status(404).json({ error: "not_found" });
+
+    const config = JSON.parse(row.config_json || "{}");
+    const bank = JSON.parse(row.question_bank_json || "[]");
+    const transcript = JSON.parse(row.transcript_json || "[]");
+    const phase = req.body?.phase || row.phase || "intro";
+
+    if (!config.parsed_jd && !config.parsed_resume) {
+      return res.status(400).json({
+        error: "missing_context",
+        detail: "Session has no JD/resume context. Complete setup wizard before dynamic questions.",
+      });
+    }
+
+    try {
+      const { question, generation } = await generateNextQuestionForSession({
+        config,
+        question_bank: bank,
+        transcript,
+        phase,
+      });
+
+      const nextBank = [...bank, question];
+      const now = new Date().toISOString();
+      db.prepare("UPDATE interview_sessions SET question_bank_json = ?, updated_at = ? WHERE id = ?").run(
+        JSON.stringify(nextBank),
+        now,
+        row.id
+      );
+
+      res.json({
+        question,
+        question_index: nextBank.length - 1,
+        total: nextBank.length,
+        generation,
+      });
+    } catch (e) {
+      console.error("[questions/next]", e);
+      res.status(500).json({ error: "question_generation_failed", detail: String(e?.message || e) });
     }
   });
 
